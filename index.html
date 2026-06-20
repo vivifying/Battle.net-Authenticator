@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WinAuth Blizzard Authenticator</title>
+    <title>Local Blizzard Authenticator</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -111,20 +111,22 @@
 
 <div class="container">
     <div class="title">Battle.net Authenticator</div>
-    <div class="subtitle">WinAuth / BNA Compatible Algorithm</div>
+    <div class="subtitle">Offline Secure Version</div>
     
-    <!-- Secret Key Configuration Area -->
+    <!-- Secret Key Input Section -->
     <div class="config-box">
         <label for="secretInput">Enter 40-digit Secret Key:</label>
         <div class="input-group">
-            <input type="text" id="secretInput" class="key-input" placeholder="Paste your key (spaces supported)" autocomplete="off">
-            <button class="save-btn" onclick="saveSecretKey()">Save</button>
+            <!-- Password type masks characters to prevent physical shoulder-surfing -->
+            <input type="password" id="secretInput" class="key-input" placeholder="Paste your key here..." autocomplete="off">
+            <button class="save-btn" onclick="loadSecretKey()">Load</button>
         </div>
     </div>
 
-    <!-- 8-Digit Authenticator Code Display -->
+    <!-- 8-Digit Dynamic Token Field -->
     <div class="code-box" id="authCode">---- ----</div>
     
+    <!-- Countdown Progress Bar -->
     <div class="progress-bg">
         <div class="progress-bar" id="pBar" style="width: 0%;"></div>
     </div>
@@ -133,10 +135,10 @@
 </div>
 
 <script>
-    // Global secret key variable
+    // Runtime variable only, wiped on page refresh/close
     let SECRET_KEY = ""; 
 
-    // Web Crypto API Core
+    // Core Web Crypto API wrapper for HMAC-SHA1
     async function hmacSha1(keyBytes, msgBytes) {
         const cryptoKey = await window.crypto.subtle.importKey(
             "raw", keyBytes, { name: "HMAC", hash: { name: "SHA-1" } }, false, ["sign"]
@@ -145,9 +147,8 @@
         return new Uint8Array(signature);
     }
 
-    // Hex to Byte Array
+    // Convert Hex strings to byte array
     function hexToBytes(hex) {
-        hex = hex.replace(/\s+/g, "");
         let bytes = [];
         for (let c = 0; c < hex.length; c += 2) {
             bytes.push(parseInt(hex.substr(c, 2), 16));
@@ -155,10 +156,9 @@
         return new Uint8Array(bytes);
     }
 
-    // Base32 to Byte Array
+    // Convert Base32 strings to byte array
     function base32ToBytes(base32) {
         const b32chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        base32 = base32.replace(/\s+/g, "").toUpperCase();
         let bits = "";
         for (let i = 0; i < base32.length; i++) {
             const val = b32chars.indexOf(base32.charAt(i));
@@ -171,26 +171,26 @@
         return new Uint8Array(bytes);
     }
 
-    // Core Code Generation Logic
+    // Main token generation block
     async function generateBlizzardTOTP() {
         if (!SECRET_KEY) return;
         
         try {
-            const cleanKey = SECRET_KEY.replace(/\s+/g, "");
             let keyBytes;
-
-            // Smart format detection
-            if (cleanKey.length === 40 && /^[0-9A-Fa-f]+$/.test(cleanKey)) {
-                keyBytes = hexToBytes(cleanKey); 
+            // Strict regex verification for input formatting
+            if (SECRET_KEY.length === 40 && /^[0-9A-Fa-f]+$/.test(SECRET_KEY)) {
+                keyBytes = hexToBytes(SECRET_KEY); 
+            } else if (/^[A-Z2-7]+$/.test(SECRET_KEY)) {
+                keyBytes = base32ToBytes(SECRET_KEY); 
             } else {
-                keyBytes = base32ToBytes(cleanKey); 
+                throw new Error("Invalid format format structure");
             }
 
-            // Calculate current time step (30 seconds)
+            // Standard TOTP time step configuration (30-second intervals)
             const epoch = Math.floor(Date.now() / 1000);
             const timeStep = Math.floor(epoch / 30);
 
-            // Convert time step to 8-byte Buffer
+            // Structure 8-byte message array from current Unix epoch
             const msgBytes = new Uint8Array(8);
             let temp = timeStep;
             for (let i = 7; i >= 0; i--) {
@@ -198,44 +198,50 @@
                 temp = temp >> 8;
             }
 
-            // Calculate HMAC-SHA1
+            // Cryptographic signing execution
             const hmacResult = await hmacSha1(keyBytes, msgBytes);
 
-            // Dynamic Truncation
+            // Dynamic Truncation algorithm execution
             const offset = hmacResult[hmacResult.length - 1] & 0xf;
             let binary = ((hmacResult[offset] & 0x7f) << 24) |
                          ((hmacResult[offset + 1] & 0xff) << 16) |
                          ((hmacResult[offset + 2] & 0xff) << 8) |
                          (hmacResult[offset + 3] & 0xff);
 
-            // Blizzard 8-digit token (Modulo 10^8)
+            // Modulo conversion to extract specific 8-digit Blizzard syntax tokens
             const digits = 8;
             let codeNum = binary % Math.pow(10, digits);
             let codeStr = codeNum.toString().padStart(digits, '0');
 
-            // Format output as "1234 5678"
+            // Inject spacer to render clean "XXXX XXXX" layouts
             const formattedCode = codeStr.substring(0, 4) + " " + codeStr.substring(4, 8);
             document.getElementById('authCode').innerText = formattedCode;
 
         } catch (e) {
-            console.error(e);
-            document.getElementById('authCode').innerText = "ERROR KEY";
+            document.getElementById('authCode').innerText = "BAD KEY";
         }
     }
 
-    // Save key and trigger update on button click
-    function saveSecretKey() {
-        const inputVal = document.getElementById("secretInput").value.trim();
-        if (!inputVal) {
-            alert("Please enter a valid secret key!");
+    // Process, sanitize and cache key into volatile memory
+    function loadSecretKey() {
+        const inputEl = document.getElementById("secretInput");
+        const rawInput = inputEl.value.trim();
+        
+        // Strip out existing spaces and shift to absolute upper-case character sets
+        const cleanVal = rawInput.replace(/\s+/g, "").toUpperCase();
+        
+        if (!cleanVal || !/^[A-Z0-9]+$/.test(cleanVal)) {
+            alert("Error: Invalid alphanumeric characters detected!");
             return;
         }
-        SECRET_KEY = inputVal;
-        localStorage.setItem("winauth_saved_secret", inputVal); 
+        
+        SECRET_KEY = cleanVal; 
+        inputEl.value = ""; // Clear DOM cache immediately to prevent visual theft
+        
         generateBlizzardTOTP();
     }
 
-    // Timer and UI update control
+    // Establish dynamic loop handler to calculate time remaining
     function initTimer() {
         setInterval(() => {
             if (!SECRET_KEY) return;
@@ -243,27 +249,20 @@
             const epoch = Math.floor(Date.now() / 1000);
             const remain = 30 - (epoch % 30);
 
-            document.getElementById('timerText').innerText = `Next update in: ${remain}s`;
+            document.getElementById('timerText').innerText = `Next code in: ${remain}s`;
             document.getElementById('pBar').style.width = `${(remain / 30) * 100}%`;
 
-            // Refresh token at the 30-second mark
+            // Auto-refresh when time frame lapses
             if (remain === 30) {
                 generateBlizzardTOTP();
             }
         }, 1000);
     }
 
-    // Initialization on page load
-    window.onload = async function() {
-        const saved = localStorage.getItem("winauth_saved_secret");
-        if (saved) {
-            document.getElementById("secretInput").value = saved;
-            SECRET_KEY = saved;
-            await generateBlizzardTOTP();
-        }
+    // Initialize environment bindings
+    window.onload = function() {
         initTimer();
     };
 </script>
-
 </body>
 </html>
