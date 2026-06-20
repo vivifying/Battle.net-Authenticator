@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WinAuth Blizzard Authenticator</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #1a202c;
+            margin: 0;
+            color: #fff;
+        }
+        .container {
+            background: #2d3748;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+            text-align: center;
+            width: 340px;
+            border-top: 4px solid #00aeff; /* Battle.net Blue */
+        }
+        .title {
+            font-size: 19px;
+            color: #00aeff;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+        .subtitle {
+            font-size: 12px;
+            color: #a0aec0;
+            margin-bottom: 25px;
+        }
+
+        /* Secret Key Configuration Area */
+        .config-box {
+            background: #232a37;
+            padding: 12px;
+            border-radius: 6px;
+            margin-bottom: 20px;
+            text-align: left;
+        }
+        .config-box label {
+            font-size: 11px;
+            color: #cbd5e0;
+            display: block;
+            margin-bottom: 6px;
+        }
+        .input-group {
+            display: flex;
+            gap: 6px;
+        }
+        .key-input {
+            flex: 1;
+            background: #1a202c;
+            border: 1px solid #4a5568;
+            border-radius: 4px;
+            color: #fff;
+            padding: 6px 10px;
+            font-size: 12px;
+            font-family: monospace;
+        }
+        .key-input:focus { outline: none; border-color: #00aeff; }
+        .save-btn {
+            background: #00aeff;
+            color: #fff;
+            border: none;
+            border-radius: 4px;
+            padding: 6px 12px;
+            font-size: 12px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        .save-btn:hover { background: #008ecc; }
+
+        /* 8-Digit Code Display */
+        .code-box {
+            font-size: 44px;
+            font-weight: bold;
+            color: #ffffff;
+            letter-spacing: 2px;
+            margin: 15px 0;
+            font-family: 'Courier New', Courier, monospace;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+        }
+        .progress-bg {
+            width: 100%;
+            background-color: #4a5568;
+            border-radius: 10px;
+            height: 8px;
+            overflow: hidden;
+            margin-bottom: 15px;
+        }
+        .progress-bar {
+            height: 100%;
+            background-color: #00aeff;
+            width: 100%;
+            transition: width 0.2s linear;
+        }
+        .timer {
+            font-size: 13px;
+            color: #cbd5e0;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="title">Battle.net Authenticator</div>
+    <div class="subtitle">WinAuth / BNA Compatible Algorithm</div>
+    
+    <!-- Secret Key Configuration Area -->
+    <div class="config-box">
+        <label for="secretInput">Enter 40-digit Secret Key:</label>
+        <div class="input-group">
+            <input type="text" id="secretInput" class="key-input" placeholder="Paste your key (spaces supported)" autocomplete="off">
+            <button class="save-btn" onclick="saveSecretKey()">Save</button>
+        </div>
+    </div>
+
+    <!-- 8-Digit Authenticator Code Display -->
+    <div class="code-box" id="authCode">---- ----</div>
+    
+    <div class="progress-bg">
+        <div class="progress-bar" id="pBar" style="width: 0%;"></div>
+    </div>
+    
+    <div class="timer" id="timerText">Please enter your secret key</div>
+</div>
+
+<script>
+    // Global secret key variable
+    let SECRET_KEY = ""; 
+
+    // Web Crypto API Core
+    async function hmacSha1(keyBytes, msgBytes) {
+        const cryptoKey = await window.crypto.subtle.importKey(
+            "raw", keyBytes, { name: "HMAC", hash: { name: "SHA-1" } }, false, ["sign"]
+        );
+        const signature = await window.crypto.subtle.sign("HMAC", cryptoKey, msgBytes);
+        return new Uint8Array(signature);
+    }
+
+    // Hex to Byte Array
+    function hexToBytes(hex) {
+        hex = hex.replace(/\s+/g, "");
+        let bytes = [];
+        for (let c = 0; c < hex.length; c += 2) {
+            bytes.push(parseInt(hex.substr(c, 2), 16));
+        }
+        return new Uint8Array(bytes);
+    }
+
+    // Base32 to Byte Array
+    function base32ToBytes(base32) {
+        const b32chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        base32 = base32.replace(/\s+/g, "").toUpperCase();
+        let bits = "";
+        for (let i = 0; i < base32.length; i++) {
+            const val = b32chars.indexOf(base32.charAt(i));
+            if (val >= 0) bits += val.toString(2).padStart(5, '0');
+        }
+        let bytes = [];
+        for (let i = 0; i + 8 <= bits.length; i += 8) {
+            bytes.push(parseInt(bits.substr(i, 8), 2));
+        }
+        return new Uint8Array(bytes);
+    }
+
+    // Core Code Generation Logic
+    async function generateBlizzardTOTP() {
+        if (!SECRET_KEY) return;
+        
+        try {
+            const cleanKey = SECRET_KEY.replace(/\s+/g, "");
+            let keyBytes;
+
+            // Smart format detection
+            if (cleanKey.length === 40 && /^[0-9A-Fa-f]+$/.test(cleanKey)) {
+                keyBytes = hexToBytes(cleanKey); 
+            } else {
+                keyBytes = base32ToBytes(cleanKey); 
+            }
+
+            // Calculate current time step (30 seconds)
+            const epoch = Math.floor(Date.now() / 1000);
+            const timeStep = Math.floor(epoch / 30);
+
+            // Convert time step to 8-byte Buffer
+            const msgBytes = new Uint8Array(8);
+            let temp = timeStep;
+            for (let i = 7; i >= 0; i--) {
+                msgBytes[i] = temp & 0xff;
+                temp = temp >> 8;
+            }
+
+            // Calculate HMAC-SHA1
+            const hmacResult = await hmacSha1(keyBytes, msgBytes);
+
+            // Dynamic Truncation
+            const offset = hmacResult[hmacResult.length - 1] & 0xf;
+            let binary = ((hmacResult[offset] & 0x7f) << 24) |
+                         ((hmacResult[offset + 1] & 0xff) << 16) |
+                         ((hmacResult[offset + 2] & 0xff) << 8) |
+                         (hmacResult[offset + 3] & 0xff);
+
+            // Blizzard 8-digit token (Modulo 10^8)
+            const digits = 8;
+            let codeNum = binary % Math.pow(10, digits);
+            let codeStr = codeNum.toString().padStart(digits, '0');
+
+            // Format output as "1234 5678"
+            const formattedCode = codeStr.substring(0, 4) + " " + codeStr.substring(4, 8);
+            document.getElementById('authCode').innerText = formattedCode;
+
+        } catch (e) {
+            console.error(e);
+            document.getElementById('authCode').innerText = "ERROR KEY";
+        }
+    }
+
+    // Save key and trigger update on button click
+    function saveSecretKey() {
+        const inputVal = document.getElementById("secretInput").value.trim();
+        if (!inputVal) {
+            alert("Please enter a valid secret key!");
+            return;
+        }
+        SECRET_KEY = inputVal;
+        localStorage.setItem("winauth_saved_secret", inputVal); 
+        generateBlizzardTOTP();
+    }
+
+    // Timer and UI update control
+    function initTimer() {
+        setInterval(() => {
+            if (!SECRET_KEY) return;
+            
+            const epoch = Math.floor(Date.now() / 1000);
+            const remain = 30 - (epoch % 30);
+
+            document.getElementById('timerText').innerText = `Next update in: ${remain}s`;
+            document.getElementById('pBar').style.width = `${(remain / 30) * 100}%`;
+
+            // Refresh token at the 30-second mark
+            if (remain === 30) {
+                generateBlizzardTOTP();
+            }
+        }, 1000);
+    }
+
+    // Initialization on page load
+    window.onload = async function() {
+        const saved = localStorage.getItem("winauth_saved_secret");
+        if (saved) {
+            document.getElementById("secretInput").value = saved;
+            SECRET_KEY = saved;
+            await generateBlizzardTOTP();
+        }
+        initTimer();
+    };
+</script>
+
+</body>
+</html>
